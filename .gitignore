@@ -12,3 +12,5 @@ bump_test.csv
 push.csv
 pose_check.png
 real_report*.json
+camera_check.png
+vision_report*.json

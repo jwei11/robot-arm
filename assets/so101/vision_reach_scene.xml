@@ -1,0 +1,37 @@
+<!--
+  Vision reach scene: the reach scene with a plain table, a camera standing in for the
+  webcam, and a visible target object (a coloured cylinder) instead of a floating marker.
+
+  The robot is the unmodified official model `so101_new_calib.xml` (see reach_scene.xml).
+  The target body is a mocap body at the top centre of the cylinder; so101_rl/vision.py
+  resizes the cylinder each episode so it always stands on the table. The cylinder never
+  collides, so the arm can't knock it over; on the real table it is an object such as a cup.
+  The camera pose and field of view are set per episode by vision.py; the values here are
+  only placeholders.
+-->
+<mujoco model="so101_vision_reach">
+  <include file="so101_new_calib.xml"/>
+
+  <option timestep="0.002"/>
+
+  <visual>
+    <headlight diffuse="0.4 0.4 0.4" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <global offwidth="640" offheight="480"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="flat" rgb1="0.8 0.8 0.8" rgb2="0.8 0.8 0.8" width="32" height="32"/>
+  </asset>
+
+  <worldbody>
+    <light name="key" pos="0.3 0.3 1.2" dir="-0.2 -0.2 -1" diffuse="0.6 0.6 0.6" castshadow="false"/>
+    <geom name="floor" size="0 0 0.05" pos="0 0 0" type="plane" rgba="0.55 0.5 0.45 1"/>
+
+    <camera name="webcam" mode="fixed" pos="0.6 0 0.5" xyaxes="0 1 0 -0.6 0 0.8" fovy="55"/>
+
+    <body name="target" mocap="true" pos="0.25 0 0.06">
+      <geom name="target_geom" type="cylinder" size="0.02 0.03" pos="0 0 -0.03" rgba="0.9 0.35 0.1 1"
+            contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+</mujoco>

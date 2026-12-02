@@ -151,8 +151,8 @@ class LeRobotArm:
 class FakeArm:
     """Simulated arm with the LeRobot interface (MuJoCo physics), for testing without hardware."""
 
-    def __init__(self, mapping: SimRealMapping, start_q: np.ndarray | None = None):
-        self.env = SO101ReachEnv()
+    def __init__(self, mapping: SimRealMapping, start_q: np.ndarray | None = None, env: SO101ReachEnv | None = None):
+        self.env = env if env is not None else SO101ReachEnv()
         self.env.reset(seed=0)
         self.mapping = mapping
         if start_q is not None:

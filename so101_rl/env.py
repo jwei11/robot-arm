@@ -62,11 +62,12 @@ def apply_action(
 
 class SO101ReachEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array"], "render_fps": 20}
+    SCENE_XML = None  # None = the default reach scene; subclasses may swap the scene
 
     def __init__(self, config: EnvConfig | None = None, render_mode: str | None = None):
         self.cfg = config if config is not None else EnvConfig()
         self.render_mode = render_mode
-        self.model = load_model()
+        self.model = load_model() if self.SCENE_XML is None else load_model(self.SCENE_XML)
         self.data = mujoco.MjData(self.model)
         self.kin = Kinematics(self.model, gripper_q=self.cfg.gripper_q)
 
