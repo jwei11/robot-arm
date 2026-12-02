@@ -52,6 +52,27 @@ class DomainRandomization:
             block_pos_noise_std=0.005,
         )
 
+    # Groups for ablations (train.py --dr-off): each name turns these items back to "off".
+    GROUPS = {
+        "arm": {
+            "damping_scale": (1.0, 1.0),
+            "armature_scale": (1.0, 1.0),
+            "frictionloss_scale": (1.0, 1.0),
+            "actuator_gain_scale": (1.0, 1.0),
+            "obs_noise_std": 0.0,
+            "action_latency_steps": (0, 0),
+        },
+        "block_physics": {"block_mass_scale": (1.0, 1.0), "surface_friction_scale": (1.0, 1.0)},
+        "block_noise": {"block_pos_noise_std": 0.0},
+    }
+
+    def without(self, *groups: str) -> DomainRandomization:
+        """A copy with the named groups (see GROUPS) turned off."""
+        d = asdict(self)
+        for g in groups:
+            d.update(self.GROUPS[g])
+        return DomainRandomization(**d)
+
     @classmethod
     def from_dict(cls, d: dict) -> DomainRandomization:
         return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})

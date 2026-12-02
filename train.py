@@ -33,6 +33,13 @@ def parse_args(argv=None):
     p.add_argument("--logdir", type=Path, default=Path("runs"))
     p.add_argument("--dr", action="store_true", help="enable the sim2real domain-randomization preset")
     p.add_argument(
+        "--dr-off",
+        nargs="+",
+        default=[],
+        choices=sorted(DomainRandomization.GROUPS),
+        help="with --dr: turn these randomization groups off (ablations)",
+    )
+    p.add_argument(
         "--reward",
         choices=["v1", "v2"],
         default="v2",
@@ -76,16 +83,18 @@ def main(argv=None) -> Path:
     run_dir = args.logdir / args.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    if args.dr_off and not args.dr:
+        raise SystemExit("--dr-off needs --dr")
     if args.task == "push":
         if args.precision_weight is not None or args.max_bearing is not None:
             raise SystemExit("--precision-weight and --max-bearing apply to the reach task only")
         cfg = PushConfig.v1() if args.reward == "v1" else PushConfig()
         if args.dr:
-            cfg.dr = DomainRandomization.sim2real()
+            cfg.dr = DomainRandomization.sim2real().without(*args.dr_off)
     else:
         if args.curriculum or args.reward != "v2":
             raise SystemExit("--curriculum and --reward apply to the push task only")
-        cfg = EnvConfig(dr=DomainRandomization.sim2real() if args.dr else DomainRandomization())
+        cfg = EnvConfig(dr=DomainRandomization.sim2real().without(*args.dr_off) if args.dr else DomainRandomization())
     if args.precision_weight is not None:
         cfg.precision_weight = args.precision_weight
     if args.max_bearing is not None:
