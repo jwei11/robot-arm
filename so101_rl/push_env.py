@@ -4,9 +4,15 @@ Same arm, action interface and control rate as the reach task (delta joint targe
 the 5 arm joints, gripper held closed, 20 Hz). What is new is contact: the arm has to get
 behind the block and push it, so the policy must learn where to stand relative to the
 block and goal, not just where to put its tip. Sim only: run_real.py does not run it.
+
+With ``config.dr.enabled`` each episode also randomizes the arm's physics, action latency
+and joint-sensor noise (as in the reach task) plus the block's mass, the sliding friction
+and noise on the observed block position. Reward and success always use the true state.
 """
 
 from __future__ import annotations
+
+from collections import deque
 
 import gymnasium as gym
 import mujoco
@@ -62,6 +68,7 @@ class SO101PushEnv(gym.Env):
 
         jids = [m.joint(n).id for n in ARM_JOINTS]
         self.qpos_adr = np.array([m.jnt_qposadr[j] for j in jids])
+        self.arm_dofs = np.array([m.jnt_dofadr[j] for j in jids])
         self.act_ids = np.array([m.actuator(n).id for n in ARM_JOINTS])
         self.gripper_qadr = m.jnt_qposadr[m.joint(GRIPPER_JOINT).id]
         self.gripper_act = m.actuator(GRIPPER_JOINT).id
@@ -69,6 +76,20 @@ class SO101PushEnv(gym.Env):
         self.block_qadr = m.jnt_qposadr[m.joint("block_joint").id]
         self.block_body = m.body("block").id
         self.goal_mocap = m.body_mocapid[m.body("goal").id]
+        self.friction_geoms = np.array([m.geom("floor").id, m.geom("block_geom").id])
+        # Nominal physics params, restored before each domain-randomization sample.
+        self._nominal = {
+            "damping": m.dof_damping.copy(),
+            "armature": m.dof_armature.copy(),
+            "frictionloss": m.dof_frictionloss.copy(),
+            "gainprm": m.actuator_gainprm.copy(),
+            "biasprm": m.actuator_biasprm.copy(),
+            "block_mass": float(m.body_mass[self.block_body]),
+            "block_inertia": m.body_inertia[self.block_body].copy(),
+            "geom_friction": m.geom_friction.copy(),
+        }
+        self.latency = 0
+        self._action_queue: deque[np.ndarray] = deque()
         # Goal distance range from the block [m]; a training curriculum may narrow it.
         self.goal_offset = tuple(self.cfg.goal_offset)
 
@@ -87,6 +108,51 @@ class SO101PushEnv(gym.Env):
         self.block_prev = np.zeros(3)
         self.step_count = 0
 
+    # ------------------------------------------------------------------ physics
+    def _randomize_physics(self) -> None:
+        m, nom, dr, rng = self.model, self._nominal, self.cfg.dr, self.np_random
+        m.dof_damping[:] = nom["damping"]
+        m.dof_armature[:] = nom["armature"]
+        m.dof_frictionloss[:] = nom["frictionloss"]
+        m.actuator_gainprm[:] = nom["gainprm"]
+        m.actuator_biasprm[:] = nom["biasprm"]
+        m.body_mass[self.block_body] = nom["block_mass"]
+        m.body_inertia[self.block_body] = nom["block_inertia"]
+        m.geom_friction[:] = nom["geom_friction"]
+        self.latency = 0
+        if not dr.enabled:
+            return
+        d, n = self.arm_dofs, len(self.arm_dofs)  # the block's free joint is left alone
+        m.dof_damping[d] = nom["damping"][d] * rng.uniform(*dr.damping_scale, size=n)
+        m.dof_armature[d] = nom["armature"][d] * rng.uniform(*dr.armature_scale, size=n)
+        m.dof_frictionloss[d] = nom["frictionloss"][d] * rng.uniform(*dr.frictionloss_scale, size=n)
+        g = rng.uniform(*dr.actuator_gain_scale, size=m.nu)
+        # Position actuator: force = kp*ctrl - kp*q - kv*qdot  (gainprm[0]=kp, biasprm[1]=-kp, biasprm[2]=-kv)
+        m.actuator_gainprm[:, 0] = nom["gainprm"][:, 0] * g
+        m.actuator_biasprm[:, 1] = nom["biasprm"][:, 1] * g
+        m.actuator_biasprm[:, 2] = nom["biasprm"][:, 2] * g
+        s = rng.uniform(*dr.block_mass_scale)
+        m.body_mass[self.block_body] = nom["block_mass"] * s
+        m.body_inertia[self.block_body] = nom["block_inertia"] * s
+        # MuJoCo uses the larger friction of the two touching geoms, so scale both.
+        m.geom_friction[self.friction_geoms, 0] = nom["geom_friction"][self.friction_geoms, 0] * rng.uniform(
+            *dr.surface_friction_scale
+        )
+        lo, hi = dr.action_latency_steps
+        self.latency = int(rng.integers(lo, hi + 1))
+
+    def _observe(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Joint angles, tip and block position as the policy sees them (noisy under DR)."""
+        q, ee, block = self.data.qpos[self.qpos_adr].copy(), self.ee_pos(), self.block_pos()
+        dr = self.cfg.dr
+        if dr.enabled:
+            if dr.obs_noise_std > 0:
+                q = q + self.np_random.normal(0.0, dr.obs_noise_std, size=q.shape)
+                ee = self.kin.fk(q)  # the real arm only knows its tip from FK of measured angles
+            if dr.block_pos_noise_std > 0:
+                block = block + self.np_random.normal(0.0, dr.block_pos_noise_std, size=3)
+        return q, ee, block
+
     # ------------------------------------------------------------------ state
     def ee_pos(self) -> np.ndarray:
         return self.data.site_xpos[self.ee_site].copy()
@@ -101,9 +167,8 @@ class SO101PushEnv(gym.Env):
                 return True
         return False
 
-    def _get_obs(self) -> np.ndarray:
-        q = self.data.qpos[self.qpos_adr].copy()
-        ee, block = self.ee_pos(), self.block_pos()
+    def _get_obs(self, observed: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None) -> np.ndarray:
+        q, ee, block = observed if observed is not None else self._observe()
         obs = np.concatenate(
             [
                 q,
@@ -125,6 +190,7 @@ class SO101PushEnv(gym.Env):
         super().reset(seed=seed)
         options = options or {}
         rng, c = self.np_random, self.cfg
+        self._randomize_physics()
         for _ in range(100):
             mujoco.mj_resetData(self.model, self.data)
             home = np.asarray(c.home_qpos, dtype=np.float64)
@@ -148,11 +214,12 @@ class SO101PushEnv(gym.Env):
         self.q_target = q0.copy()
         self.step_count = 0
         self.prev_action = np.zeros(N_ARM)
-        self.q_prev = q0.copy()
-        self.block_prev = self.block_pos()
+        self._action_queue = deque([np.zeros(N_ARM)] * self.latency)
         info = self._info()
         self._d_bg_prev = info["distance"]
-        return self._get_obs(), info
+        observed = self._observe()
+        self.q_prev, self.block_prev = observed[0], observed[2]  # zero velocities on the first observation
+        return self._get_obs(observed), info
 
     def _sample_goal(self, rng: np.random.Generator, block_xy: np.ndarray) -> np.ndarray:
         c = self.cfg
@@ -177,7 +244,9 @@ class SO101PushEnv(gym.Env):
 
     def step(self, action):
         a = np.clip(np.asarray(action, dtype=np.float64), -1.0, 1.0)
-        self.q_target = apply_action(self.q_target, a, self.cfg.max_delta, self.q_low, self.q_high)
+        self._action_queue.append(a)
+        applied = self._action_queue.popleft()  # delayed by `latency` steps
+        self.q_target = apply_action(self.q_target, applied, self.cfg.max_delta, self.q_low, self.q_high)
         self.data.ctrl[self.act_ids] = self.q_target
         self.data.ctrl[self.gripper_act] = self.cfg.gripper_q
         mujoco.mj_step(self.model, self.data, nstep=self.n_substeps)
@@ -211,6 +280,7 @@ class SO101PushEnv(gym.Env):
             "is_success": d_bg < self.cfg.success_radius,
             "ee_to_block": d_eb,
             "ee_to_push_point": d_ep,
+            "latency": self.latency,
         }
 
     # ----------------------------------------------------------------- render

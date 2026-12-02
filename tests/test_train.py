@@ -9,7 +9,13 @@ import train
 
 @pytest.mark.parametrize(
     "extra",
-    [["--task", "reach"], ["--task", "push"], ["--task", "push", "--curriculum"], ["--task", "push", "--reward", "v1"]],
+    [
+        ["--task", "reach"],
+        ["--task", "push"],
+        ["--task", "push", "--curriculum"],
+        ["--task", "push", "--reward", "v1"],
+        ["--task", "push", "--dr"],
+    ],
 )
 def test_train_runs_and_saves(tmp_path, extra):
     argv = [
@@ -32,6 +38,7 @@ def test_train_runs_and_saves(tmp_path, extra):
         assert saved["reward_version"] == "v1" and saved["push_linear"] == 3.0
     if "--curriculum" in extra:
         assert json.loads((run_dir / "curriculum.json").read_text())[0]["stage"] == 0
+    assert saved.get("dr", {}).get("enabled", False) == ("--dr" in extra)
 
 
 def test_curriculum_rejected_for_reach(tmp_path):

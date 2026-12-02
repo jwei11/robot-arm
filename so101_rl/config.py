@@ -29,6 +29,12 @@ class DomainRandomization:
     obs_noise_std: float = 0.0
     # Number of control steps an action is delayed before it reaches the servos.
     action_latency_steps: tuple[int, int] = (0, 0)
+    # Push task only (the reach task ignores these): block mass, table and block
+    # sliding friction, and Gaussian noise on the observed block position [m]
+    # (a stand-in for camera error when the block is tracked on the real arm).
+    block_mass_scale: tuple[float, float] = (1.0, 1.0)
+    surface_friction_scale: tuple[float, float] = (1.0, 1.0)
+    block_pos_noise_std: float = 0.0
 
     @classmethod
     def sim2real(cls) -> DomainRandomization:
@@ -41,7 +47,14 @@ class DomainRandomization:
             actuator_gain_scale=(0.4, 1.2),
             obs_noise_std=float(np.radians(0.3)),
             action_latency_steps=(0, 2),
+            block_mass_scale=(0.6, 1.6),
+            surface_friction_scale=(0.6, 1.5),
+            block_pos_noise_std=0.005,
         )
+
+    @classmethod
+    def from_dict(cls, d: dict) -> DomainRandomization:
+        return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})
 
 
 @dataclass
@@ -85,7 +98,7 @@ class EnvConfig:
         # Configs saved before the bearing filter existed sampled targets all around.
         d.setdefault("target_max_bearing_deg", None)
         d.setdefault("target_sampling", "joint")
-        dr = DomainRandomization(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.pop("dr", {}).items()})
+        dr = DomainRandomization.from_dict(d.pop("dr", {}))
         d = {k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}
         return cls(dr=dr, **d)
 
@@ -130,6 +143,9 @@ class PushConfig:
     reward_scale: float = 0.05  # [m]
     success_bonus: float = 1.0
     action_penalty: float = 0.01
+    # Arm physics, latency and sensor noise as in the reach task, plus block mass,
+    # surface friction and block-position noise. Reward and success use true state.
+    dr: DomainRandomization = field(default_factory=DomainRandomization)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -144,4 +160,5 @@ class PushConfig:
         d = dict(d)
         # Configs saved before reward versions existed: v1 had no progress term.
         d.setdefault("reward_version", "v2" if "progress_weight" in d else "v1")
-        return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})
+        dr = DomainRandomization.from_dict(d.pop("dr", {}))
+        return cls(dr=dr, **{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})

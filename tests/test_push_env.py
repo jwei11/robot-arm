@@ -1,7 +1,9 @@
+import json
+
 import numpy as np
 import pytest
 
-from so101_rl.config import EnvConfig, PushConfig
+from so101_rl.config import DomainRandomization, EnvConfig, PushConfig
 from so101_rl.push_env import BLOCK_HALF, PUSH_OBS_DIM, PUSH_OBS_LAYOUT, SO101PushEnv
 from so101_rl.tasks import config_from_dict, config_to_dict, env_class_for
 
@@ -152,3 +154,51 @@ def test_saved_configs_get_the_right_reward_version():
     old_v2 = PushConfig().to_dict()
     del old_v2["reward_version"]  # overnight runs saved before reward versions existed
     assert PushConfig.from_dict(old_v2).reward_version == "v2"
+
+
+def test_domain_randomization_varies_physics_and_restores_nominal():
+    nominal = SO101PushEnv()
+    nominal.reset(seed=0)
+    env = SO101PushEnv(PushConfig(dr=DomainRandomization.sim2real()))
+    masses, frictions, latencies = set(), set(), set()
+    for s in range(20):
+        env.reset(seed=s)
+        m = env.model
+        masses.add(round(float(m.body_mass[env.block_body]), 5))
+        frictions.add(round(float(m.geom_friction[env.friction_geoms[0], 0]), 5))
+        latencies.add(env.latency)
+        # Block mass stays inside the preset range; the block's free joint is untouched.
+        lo, hi = env.cfg.dr.block_mass_scale
+        assert lo * 0.05 - 1e-9 <= m.body_mass[env.block_body] <= hi * 0.05 + 1e-9
+        block_dofs = np.setdiff1d(np.arange(m.nv), env.arm_dofs)
+        np.testing.assert_allclose(m.dof_damping[block_dofs], nominal.model.dof_damping[block_dofs])
+    assert len(masses) > 10 and len(frictions) > 10 and len(latencies) > 1
+
+    # Turning DR off restores the nominal model on the next reset.
+    env.cfg.dr = DomainRandomization()
+    env.reset(seed=0)
+    np.testing.assert_allclose(env.model.body_mass, nominal.model.body_mass)
+    np.testing.assert_allclose(env.model.geom_friction, nominal.model.geom_friction)
+    np.testing.assert_allclose(env.model.actuator_gainprm, nominal.model.actuator_gainprm)
+
+
+def test_domain_randomization_noise_hits_observations_not_reward():
+    dr = DomainRandomization(enabled=True, obs_noise_std=0.01, block_pos_noise_std=0.01)
+    env = SO101PushEnv(PushConfig(dr=dr))
+    obs, info = env.reset(seed=3)
+    L = PUSH_OBS_LAYOUT
+    assert not np.allclose(obs[L["block_pos"]], env.block_pos())
+    np.testing.assert_allclose(obs[L["qvel"]], 0.0)  # first observation has zero velocity
+    np.testing.assert_allclose(obs[L["block_vel"]], 0.0)
+    # Success and distance use the true block position.
+    assert info["distance"] == pytest.approx(np.linalg.norm(env.block_pos()[:2] - env.goal_xy))
+
+
+def test_push_config_with_dr_round_trips():
+    cfg = PushConfig(dr=DomainRandomization.sim2real())
+    back = config_from_dict(json.loads(json.dumps(config_to_dict(cfg))))
+    assert back == cfg
+    # Configs saved before push had DR load with it off.
+    old = config_to_dict(PushConfig())
+    old.pop("dr")
+    assert config_from_dict(old).dr.enabled is False

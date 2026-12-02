@@ -77,9 +77,11 @@ def main(argv=None) -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
 
     if args.task == "push":
-        if args.dr or args.precision_weight is not None or args.max_bearing is not None:
-            raise SystemExit("--dr, --precision-weight and --max-bearing apply to the reach task only")
+        if args.precision_weight is not None or args.max_bearing is not None:
+            raise SystemExit("--precision-weight and --max-bearing apply to the reach task only")
         cfg = PushConfig.v1() if args.reward == "v1" else PushConfig()
+        if args.dr:
+            cfg.dr = DomainRandomization.sim2real()
     else:
         if args.curriculum or args.reward != "v2":
             raise SystemExit("--curriculum and --reward apply to the push task only")
