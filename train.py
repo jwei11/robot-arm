@@ -18,14 +18,14 @@ from stable_baselines3.common.callbacks import CallbackList, CheckpointCallback,
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
-from so101_rl.config import DomainRandomization, EnvConfig, PushConfig
+from so101_rl.config import DomainRandomization, EnvConfig, PickConfig, PushConfig
 from so101_rl.curriculum import GoalDistanceCurriculum
 from so101_rl.tasks import config_to_dict, env_class_for
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--task", choices=["reach", "push"], default="reach")
+    p.add_argument("--task", choices=["reach", "push", "pick"], default="reach")
     p.add_argument("--timesteps", type=int, default=3_000_000)
     p.add_argument("--n-envs", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
@@ -89,6 +89,14 @@ def main(argv=None) -> Path:
         if args.precision_weight is not None or args.max_bearing is not None:
             raise SystemExit("--precision-weight and --max-bearing apply to the reach task only")
         cfg = PushConfig.v1() if args.reward == "v1" else PushConfig()
+        if args.dr:
+            cfg.dr = DomainRandomization.sim2real().without(*args.dr_off)
+    elif args.task == "pick":
+        if args.precision_weight is not None or args.max_bearing is not None:
+            raise SystemExit("--precision-weight and --max-bearing apply to the reach task only")
+        if args.curriculum or args.reward != "v2":
+            raise SystemExit("--curriculum and --reward apply to the push task only")
+        cfg = PickConfig()
         if args.dr:
             cfg.dr = DomainRandomization.sim2real().without(*args.dr_off)
     else:

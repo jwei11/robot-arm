@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
-from so101_rl.config import EnvConfig, PushConfig
+from so101_rl.config import EnvConfig, PickConfig, PushConfig
 from so101_rl.env import SO101ReachEnv
+from so101_rl.pick_env import SO101PickEnv
 from so101_rl.push_env import SO101PushEnv
 
-TASKS = {"reach": (EnvConfig, SO101ReachEnv), "push": (PushConfig, SO101PushEnv)}
+TASKS = {
+    "reach": (EnvConfig, SO101ReachEnv),
+    "push": (PushConfig, SO101PushEnv),
+    "pick": (PickConfig, SO101PickEnv),
+}
 
 
 def config_to_dict(cfg) -> dict:
-    task = "push" if isinstance(cfg, PushConfig) else "reach"
-    return {**cfg.to_dict(), "task": task}
+    return {**cfg.to_dict(), "task": _task_of(cfg)}
+
+
+def _task_of(cfg) -> str:
+    return next(name for name, (cls, _) in TASKS.items() if isinstance(cfg, cls))
 
 
 def config_from_dict(d: dict):
@@ -21,4 +29,4 @@ def config_from_dict(d: dict):
 
 
 def env_class_for(cfg):
-    return SO101PushEnv if isinstance(cfg, PushConfig) else SO101ReachEnv
+    return TASKS[_task_of(cfg)][1]

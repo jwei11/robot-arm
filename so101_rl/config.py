@@ -183,3 +183,49 @@ class PushConfig:
         d.setdefault("reward_version", "v2" if "progress_weight" in d else "v1")
         dr = DomainRandomization.from_dict(d.pop("dr", {}))
         return cls(dr=dr, **{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})
+
+
+@dataclass
+class PickConfig:
+    """Pick up a 2.5 cm cube and lift it (see pick_env.py)."""
+
+    task: str = "pick"
+    control_hz: float = 20.0
+    episode_steps: int = 150  # 7.5 s at 20 Hz
+    max_delta: float = 0.05  # [rad] per control step for the 5 arm joints
+    limit_margin: float = float(np.radians(5.0))
+    home_qpos: tuple[float, ...] = (0.0, -0.9, 0.9, 0.6, 0.0)
+    home_noise: float = 0.1
+    # Gripper joint target range [rad]: action -1 = gripper_closed, +1 = gripper_open.
+    # The 2.5 cm cube is gripped at about 0.05; closed past that squeezes it.
+    gripper_closed: float = -0.17
+    gripper_open: float = 1.0
+    # Cube start: horizontal distance from the base axis, bearing from straight ahead, yaw.
+    cube_radius: tuple[float, float] = (0.14, 0.26)  # [m]
+    cube_max_bearing_deg: float = 40.0
+    cube_yaw_range_deg: float = 45.0
+    lift_height: float = 0.05  # [m] success: cube bottom this high, gripped, at episode end
+    # Reward = reach_weight * (1 - tanh(d_grip_cube / reach_scale))
+    #        + grasp_weight * [both finger pads touch the cube]
+    #        + lift_weight * min(lift / lift_height, 1) * [gripped]
+    #        + success_bonus * [success] - action_penalty * |a|^2
+    # d_grip_cube is from the point between the two finger pads to the cube centre. Lift
+    # only pays while the cube is gripped, so flicking or knocking it up earns nothing.
+    reach_weight: float = 1.0
+    reach_scale: float = 0.05  # [m]
+    grasp_weight: float = 0.5
+    lift_weight: float = 4.0
+    success_bonus: float = 2.0
+    action_penalty: float = 0.01
+    # Arm physics, latency and joint noise as in the other tasks, plus cube mass and
+    # friction (block_mass_scale, surface_friction_scale). block_pos_noise_std is ignored.
+    dr: DomainRandomization = field(default_factory=DomainRandomization)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> PickConfig:
+        d = dict(d)
+        dr = DomainRandomization.from_dict(d.pop("dr", {}))
+        return cls(dr=dr, **{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})
