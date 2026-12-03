@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from pathlib import Path
 
@@ -68,7 +69,8 @@ def test_calibrated_limits(calibration):
 
 
 # --------------------------------------------------- agreement with LeRobot 0.4.4 itself
-lerobot = pytest.importorskip("lerobot", reason="LeRobot not installed")
+# Only these tests need LeRobot; a module-level importorskip here used to skip the whole file.
+needs_lerobot = pytest.mark.skipif(importlib.util.find_spec("lerobot") is None, reason="LeRobot not installed")
 
 
 def _bus(calibration, mode):
@@ -81,6 +83,7 @@ def _bus(calibration, mode):
     return FeetechMotorsBus(port="NOT_A_PORT", motors=motors, calibration=cal)
 
 
+@needs_lerobot
 @pytest.mark.parametrize("use_degrees", [True, False])
 def test_matches_lerobot_normalize(calibration, use_degrees):
     bus = _bus(calibration, use_degrees)
@@ -93,6 +96,7 @@ def test_matches_lerobot_normalize(calibration, use_degrees):
             assert ours == pytest.approx(theirs, abs=1e-9)
 
 
+@needs_lerobot
 @pytest.mark.parametrize("use_degrees", [True, False])
 def test_matches_lerobot_unnormalize(calibration, use_degrees):
     bus = _bus(calibration, use_degrees)
@@ -105,6 +109,7 @@ def test_matches_lerobot_unnormalize(calibration, use_degrees):
             assert ours == theirs
 
 
+@needs_lerobot
 def test_sim_command_survives_lerobot_quantization(calibration):
     """sim q -> LeRobot value -> LeRobot raw ticks (int) -> LeRobot value -> sim q: error < 1 tick."""
     bus = _bus(calibration, True)

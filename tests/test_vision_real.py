@@ -1,6 +1,7 @@
 """run_vision_real.py logic, without hardware or a webcam."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -86,7 +87,8 @@ def student_run(tmp_path):
 def test_fake_run_end_to_end(student_run, tmp_path):
     report = tmp_path / "report.json"
     frames = tmp_path / "frames"
-    args = ["--student", str(student_run), "--fake", "--trials", "2", "--steps", "5"]
+    calib = str(Path(__file__).parent / "data" / "my_follower.json")  # not the local LeRobot cache
+    args = ["--student", str(student_run), "--fake", "--trials", "2", "--steps", "5", "--calibration", calib]
     assert rv.main([*args, "--report", str(report), "--save-frames", str(frames)]) == 0
     rep = json.loads(report.read_text())
     assert rep["mode"] == "fake" and len(rep["results"]) == 2
