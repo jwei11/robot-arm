@@ -9,7 +9,8 @@
 
 A 5-joint [SO-101](https://github.com/TheRobotStudio/SO-ARM100) robot arm learns two skills
 with reinforcement learning in simulation: moving its gripper to any target in front of it,
-and pushing a block onto a goal. The reach policy also runs on the physical arm through
+and pushing a block onto a goal. A second reach policy works from a camera image alone,
+learned by imitating the first. The reach policy also runs on the physical arm through
 [LeRobot](https://github.com/huggingface/lerobot), behind several layers of safety checks.
 
 <p align="center">
@@ -27,14 +28,19 @@ and pushing a block onto a goal. The reach policy also runs on the physical arm 
   on a laptop CPU. Training with randomization kept success at 96% under harsher conditions,
   where the standard policy fell to 70%.
 - **Push:** a reward redesign took success from 4.5–6% (two seeds) to 39–87.5% (three seeds,
-  mean 70%) at the same training budget.
+  mean 70%) at the same training budget. Training with randomization first failed outright
+  (1%); an ablation traced it to one noise term, and without it the randomized policy kept
+  79.5% under harsh conditions, where the standard one fell to 43.5%.
+- **Vision:** a camera-based student distilled from the reach policy (DAgger) reaches 100% of
+  200 held-out targets from 96×96 images, median miss 0.23 cm, and tolerates a camera moved
+  10 cm. A webcam runner for the real arm is built and tested in simulation.
 - **How:** each improvement came from analysing failures, not from training longer: fixing
   a reward that paid for touching the block instead of pushing it, and changing where
   training targets come from.
 - **Evaluated carefully:** models compared on the same held-out test set, several seeds per
   setting, and "best checkpoint" scores re-checked on fresh episodes.
 - **Real hardware:** a tested joint-to-servo mapping and safety layers (dry run by default,
-  joint clamping, rate limiting, typed confirmation, safe stop). 59 automated tests run on
+  joint clamping, rate limiting, typed confirmation, safe stop). 77 automated tests run on
   every push.
 
 **Stack:** Python, PyTorch, Stable-Baselines3 (PPO), Gymnasium, MuJoCo, LeRobot, pytest,
@@ -51,6 +57,8 @@ GitHub Actions.
 | Same, under harsher conditions than it trained on | 70% (trained without randomization) vs. **96%** (trained with randomization); see [Robustness](#robustness-training-with-randomization) |
 | Training cost | 2M steps, about 17 minutes on CPU (8 parallel environments) |
 | Push a block onto a goal (within 3 cm) | **84% and 87.5%** on 200 held-out episodes for two of three seeds (the third reached 39%), vs. 4.5% and 6% for the first reward design at the same 20M-step budget (see [Push task](#push-task)) |
+| Push, under harsh randomization | 43.5% (trained without randomization, 20M steps) vs. **79.5%** (trained with randomization, 8M steps); see [Push robustness](#push-robustness-an-ablation-finds-the-culprit) |
+| Reach from a camera image only | **100%** on 200 held-out targets, median miss 0.23 cm (see [Vision reach](#vision-reach)) |
 
 The policy has also run on a physical SO-101 follower arm. Real-world accuracy hasn't been
 measured yet.
@@ -158,11 +166,15 @@ so101_rl/
   mapping.py      MuJoCo radians <-> LeRobot joint values
   safety.py       joint clamping and per-step rate limiting for real commands
   tasks.py        task name -> config and environment class
+  vision.py       vision reach environment: visible object, randomized camera and look
+  student.py      image-based student policy (CNN + spatial-softmax keypoints)
 train.py          PPO training (--task reach|push)
 evaluate.py       success rate, distance statistics, rollout video
+distill.py        distils the reach policy into the camera-based student (DAgger)
 run_real.py       runs a trained reach policy on the physical arm (dry run by default)
-assets/so101/     official SO-101 MuJoCo model and meshes, plus reach and push scenes
-tests/            pytest suite (59 tests)
+run_vision_real.py  runs the camera-based student with a webcam (dry run by default)
+assets/so101/     official SO-101 MuJoCo model and meshes, plus reach, push and vision scenes
+tests/            pytest suite (77 tests)
 ```
 
 ## Reach environment
@@ -231,6 +243,86 @@ Other findings from the seed-0 run (42.5% after 30M steps):
 four steps up to 6–15 cm, each time training success over the last 200 episodes reaches 50%.
 Evaluation always uses the full range. Likely next steps: more seeds per setting, a curriculum
 that moves on by time as well as by success rate, a reward term for holding the block in the goal, or SAC.
+
+### Push robustness: an ablation finds the culprit
+
+`--dr` on the push task adds the reach task's arm randomization (servo strength, friction,
+noise, delay) plus block mass ×0.6–1.6, table and block friction ×0.6–1.5, and 5 mm noise on
+the observed block position. With all of it on, two seeds that reach 84–87.5% without
+randomization scored 0–3% after 20M steps. To find out why, three runs on seed 2 each turned
+off one group (`--dr-off`); training success checks, 100 episodes each:
+
+| Seed 2, all randomization except… | 2M steps | 4M | 6M | 8M |
+|---|---|---|---|---|
+| nothing (all on) | 1% | 0% | 0% | 1% |
+| **block-position noise** | **40%** | **66%** | **86%** | **94%** |
+| block mass and friction | 0% | 0% | 0% | 0% |
+| arm randomization | 0% | 1% | 1% | 2% |
+| *(reference: no randomization at all)* | 17% | 35% | 57% | 78% |
+
+Block-position noise alone broke learning; the rest is harmless. The likely reason: the
+observation includes the block's velocity, computed from its position 0.05 s earlier, so 5 mm
+of noise per reading becomes about 0.14 m/s of velocity noise, far more than the block's real
+speed while it is being pushed.
+
+The policy trained without that one term (8M steps) against the standard one (20M steps),
+on the same 200 test episodes at the same randomization levels as the reach table, with the
+block randomization and 5 mm block-position noise added to every randomized level:
+
+| Test conditions | Trained without randomization (20M) | Trained with randomization, minus block noise (8M) |
+|---|---|---|
+| None | 87.5% | **89.5%** |
+| Training preset (+ block mass/friction, block noise) | 66% | **87.5%** |
+| Harsh | 43.5% | **79.5%** |
+| Very harsh | 22% | **55.5%** |
+
+It is as good in ideal conditions and far more tolerant outside them, including of the
+block-position noise it never trained with. One seed so far.
+
+## Vision reach
+
+The reach policy above is told exactly where the target is. On the real arm that position has
+to come from a camera, so a second policy learns to reach from the image alone.
+
+<p align="center"><img src="docs/vision_demo.gif" alt="Simulated SO-101 arm reaching the top of an orange cylinder; beside it, the 96x96 camera image the policy sees, with the colours and camera pose changing between episodes" width="560"></p>
+
+- **Scene** (`assets/so101/vision_reach_scene.xml`, `so101_rl/vision.py`): the target is a
+  coloured cylinder 5–8 cm tall standing on the table, and the tip must reach its top. A camera
+  in front of the arm stands in for a webcam. Every episode randomizes the camera's position
+  (±3 cm), aim (±3 cm) and field of view (±4°), the light, the table and object colours, the
+  arm's colour and shading, and the object's size.
+- **Student** (`so101_rl/student.py`): a small CNN whose spatial-softmax layer turns the
+  96×96 image into 32 image-plane keypoints, joined with what the real arm reports about
+  itself (joint angles, their velocity, tip position from them, previous action). It never
+  sees the target position. A second head predicts the object's position from the keypoints,
+  as a training aid and a check of what the network sees.
+- **Training** (`distill.py`): DAgger. Round 0 records the state-based reach policy (the
+  teacher) driving; in each later round the student drives, with the teacher taking over
+  whole episodes with probability 0.5^round, and the teacher labels every frame. The student
+  is retrained on all frames after each round.
+
+| Round | Frames | Held-out success (200) | Median miss |
+|---|---|---|---|
+| teacher (sees the true target) | – | 100% | 0.07 cm |
+| 0: copying the teacher only | 150k | 92% | 1.17 cm |
+| 1 | 210k | 100% | 0.51 cm |
+| 8 (final) | 630k | **100%** | **0.23 cm** |
+
+39 minutes in total on an RTX 2070 Super (8 parallel simulation workers; distillation uses
+a CUDA PyTorch build when one is installed). Tested with the camera further off than anything
+seen in training: moved 10 cm sideways 100% (0.41 cm), 8 cm higher and 5 cm back 100%,
+field of view +10° 100%, an unseen red object 100%, aim 6 cm off 97.5%.
+
+```powershell
+.\.venv\Scripts\python.exe distill.py --teacher runs\ppo_reach_ws\best_model.zip --run-name vision_reach
+```
+
+**On the real arm**, `run_vision_real.py` feeds webcam frames (centre-cropped to a square,
+resized to 96×96) to the student, with all of `run_real.py`'s safety layers plus a floor on
+the tip height. Dry run by default; `--camera-check` uses only the webcam, saving its view next
+to the sim camera's and printing where the student thinks the object is; `--fake` runs the
+whole loop in simulation (10 of 10 reaches, median miss 0.17 cm). It has not yet been run on
+the real arm.
 
 ## Running on the real arm
 
